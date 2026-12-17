@@ -7,6 +7,8 @@
  * themselves.
  */
 
+import http from 'node:http';
+
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { TOOLS } from '../src/registry';
@@ -218,5 +220,104 @@ describe('the envelopes', () => {
     const { status, body } = await post(harness, '/reset');
     expect(status).toBe(200);
     expect(body).toEqual({ ok: true, data: {} });
+  });
+
+  it('answers prototype-chain tool names with 404 not_found', async () => {
+    for (const key of ['__proto__', 'constructor', 'toString', 'hasOwnProperty']) {
+      const { status, body } = await post(harness, `/tools/${key}`, {
+        caller_id: 'P001',
+        role: 'parent',
+        args: {},
+      });
+      expect(status, key).toBe(404);
+      expect(body.ok, key).toBe(false);
+      expect(body.error.code, key).toBe('not_found');
+    }
+  });
+
+  it('answers an oversized body with 413 and the same envelope', async () => {
+    const payload = JSON.stringify({
+      caller_id: 'P001',
+      role: 'parent',
+      args: { pad: 'a'.repeat(2 * 1024 * 1024) },
+    });
+    const response = await fetch(`${harness.url}/tools/list_students`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: payload,
+    });
+    expect(response.status).toBe(413);
+    const body = (await response.json()) as any;
+    expect(body.ok).toBe(false);
+    expect(body.error.code).toBe('invalid_request');
+    expect(typeof body.error.message).toBe('string');
+    expect(JSON.stringify(body)).not.toContain('PayloadTooLargeError');
+  });
+
+  it('answers an empty body with content-type application/json with 400', async () => {
+    const zeroLengthResponse = await fetch(`${harness.url}/tools/list_students`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'content-length': '0' },
+      body: '',
+    });
+    expect(zeroLengthResponse.status).toBe(400);
+    const zeroLengthBody = (await zeroLengthResponse.json()) as any;
+    expect(zeroLengthBody.ok).toBe(false);
+    expect(zeroLengthBody.error.code).toBe('invalid_request');
+
+    const chunkedResult = await new Promise<{ status: number; body: any }>((resolve, reject) => {
+      const req = http.request(
+        `${harness.url}/tools/list_students`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'transfer-encoding': 'chunked',
+          },
+        },
+        (res) => {
+          let raw = '';
+          res.setEncoding('utf8');
+          res.on('data', (chunk) => {
+            raw += chunk;
+          });
+          res.on('end', () => {
+            resolve({ status: res.statusCode ?? 0, body: JSON.parse(raw) });
+          });
+        },
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(chunkedResult.status).toBe(400);
+    expect(chunkedResult.body.ok).toBe(false);
+    expect(chunkedResult.body.error.code).toBe('invalid_request');
+  });
+
+  it('answers OPTIONS on known paths with 204 and an Allow header', async () => {
+    for (const path of ['/tools', '/reset', '/tools/list_students']) {
+      const response = await fetch(`${harness.url}${path}`, { method: 'OPTIONS' });
+      expect(response.status, path).toBe(204);
+      expect(response.headers.get('allow'), path).toBe('GET, POST, HEAD, OPTIONS');
+    }
+  });
+
+  it('answers unknown routes and methods with 404 JSON rather than HTML', async () => {
+    const pairs: Array<[string, string]> = [
+      ['GET', '/reset'],
+      ['POST', '/tools'],
+      ['PUT', '/tools/list_students'],
+      ['DELETE', '/reset'],
+      ['GET', '/nonexistent'],
+    ];
+    for (const [method, path] of pairs) {
+      const response = await fetch(`${harness.url}${path}`, { method });
+      expect(response.status, `${method} ${path}`).toBe(404);
+      expect(response.headers.get('content-type'), `${method} ${path}`).toContain('application/json');
+      const body = (await response.json()) as any;
+      expect(body.ok, `${method} ${path}`).toBe(false);
+      expect(body.error.code, `${method} ${path}`).toBe('not_found');
+      expect(typeof body.error.message, `${method} ${path}`).toBe('string');
+    }
   });
 });

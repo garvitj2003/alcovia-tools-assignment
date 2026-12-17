@@ -23,7 +23,22 @@ import { Store } from './store';
 
 export function createApp(store: Store): express.Express {
   const app = express();
-  app.use(express.json({ limit: '1mb' }));
+  app.use(
+    express.json({
+      limit: '1mb',
+      verify: (_req, _res, buf) => {
+        if (buf.length === 0) {
+          const err = new SyntaxError('The request body must be JSON.') as SyntaxError & {
+            type?: string;
+            status?: number;
+          };
+          err.type = 'entity.parse.failed';
+          err.status = 400;
+          throw err;
+        }
+      },
+    }),
+  );
 
   app.get('/tools', (_req: Request, res: Response) => {
     res.json(catalogue());
@@ -37,7 +52,7 @@ export function createApp(store: Store): express.Express {
 
   app.post('/tools/:name', (req: Request, res: Response) => {
     const name = String(req.params.name ?? '');
-    const tool = TOOLS[name];
+    const tool = Object.hasOwn(TOOLS, name) ? TOOLS[name] : undefined;
     if (!tool) {
       res.status(404).json({
         ok: false,
@@ -99,10 +114,40 @@ export function createApp(store: Store): express.Express {
     }
   });
 
+  app.options(
+    ['/tools', '/reset', '/tools/:name'],
+    (req: Request, res: Response, next: NextFunction) => {
+      if (req.params.name !== undefined && !Object.hasOwn(TOOLS, String(req.params.name))) {
+        next();
+        return;
+      }
+      res.set('Allow', 'GET, POST, HEAD, OPTIONS').status(204).end();
+    },
+  );
+
+  app.use((req: Request, res: Response) => {
+    res.status(404).json({
+      ok: false,
+      error: {
+        code: 'not_found',
+        message: `No route for ${req.method} ${req.path}.`,
+      },
+    });
+  });
+
   // A body that is not JSON fails in express.json() before the route, so the
   // parse error is turned into the same envelope here.
   app.use((error: unknown, _req: Request, res: Response, _next: NextFunction) => {
-    const type = (error as { type?: string })?.type;
+    const err = error as { type?: string; status?: number; statusCode?: number };
+    const type = err?.type;
+    const status = err?.status ?? err?.statusCode;
+    if (type === 'entity.too.large' || status === 413) {
+      res.status(413).json({
+        ok: false,
+        error: { code: 'invalid_request', message: 'The request body is too large.' },
+      });
+      return;
+    }
     if (type === 'entity.parse.failed' || error instanceof SyntaxError) {
       res.status(400).json({
         ok: false,
