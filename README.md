@@ -12,7 +12,7 @@ build step; `npm run typecheck` proves it compiles.
 bash run.sh      # installs dependencies on first run, serves on http://127.0.0.1:8000
 ```
 
-Or `npm install && npm start`. Tests: `npm test` (111, vitest). Node 20+.
+Or `npm install && npm start`. Tests: `npm test` (99, vitest). Node 20+.
 
 ```bash
 curl -s localhost:8000/tools
